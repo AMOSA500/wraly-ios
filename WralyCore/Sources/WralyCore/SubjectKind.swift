@@ -108,21 +108,14 @@ public struct ObjectAdvisor: Sendable {
                                 cue: nil))
         case .pet:
             out.append(Guidance("obj.pet", .cameraAngle, .tip, .photographer,
-                                "Get down to their eye level",
-                                reason: "Pets look best from their own height. Wraly uses a fast shutter and a burst, and keeps the sharpest frame. A squeak or treat above the lens gets the look.",
-                                cue: .lowerPhone))
+                                "A squeak or a treat gets the look",
+                                reason: "Wraly uses a fast shutter and a burst, and keeps the sharpest frame. A squeak or treat above the lens gets the look.",
+                                cue: nil))
         case .flower:
             out.append(Guidance("obj.flower", .framing, .tip, .photographer,
-                                "Get close and fill the frame",
+                                "Shoot with the light behind the petals",
                                 reason: "Go as close as the phone will focus. Shoot with the light behind the petals to make them glow, and keep the background far away.",
-                                cue: .moveCloser))
-        case .document:
-            if let pitch = s.attitude?.pitchDegrees, pitch > -75 {
-                out.append(Guidance("obj.docFlat", .cameraAngle, .tip, .photographer,
-                                    "Hold the phone flat above the page",
-                                    reason: "Straight down keeps the text square and evenly sharp. Avoid your own shadow — light from the side works best.",
-                                    cue: .tiltDown))
-            }
+                                cue: nil))
         case .product:
             if clutter > 0.5 {
                 out.append(Guidance("obj.background", .background, .tip, .photographer,

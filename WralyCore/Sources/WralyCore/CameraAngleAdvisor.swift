@@ -29,7 +29,7 @@ public struct CameraAngleAdvisor: Sendable {
         if att.shake > 0.6 {
             out.append(Guidance("angle.shake", .cameraAngle, .fix, .photographer,
                                 "Hold steady — tuck your elbows in",
-                                reason: "Brace elbows against your body and exhale as you shoot. Wraly waits for the phone to settle before auto-capturing.",
+                                reason: "Brace elbows against your body and exhale as you shoot. Wait for the phone to settle before you press the shutter.",
                                 cue: .wait))
         }
 

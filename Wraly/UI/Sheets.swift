@@ -99,7 +99,7 @@ struct SettingsSheet: View {
                     Toggle("Switch lenses automatically", isOn: $coach.autoLens)
                     Toggle("Straighten tilted photos", isOn: $coach.autoStraighten)
                 } header: { Text("Shooting") } footer: {
-                    Text("Wraly only waits for things that would ruin the photo — closed eyes, shake, a dirty lens, someone cut off. Everything else is advice.")
+                    Text("Off by default: Wraly sets the camera up and guides you, and you press the shutter. On, it shoots by itself once nothing would ruin the photo — closed eyes, shake, a dirty lens, someone cut off.")
                 }
                 Section {
                     Toggle("Shutter sound", isOn: $coach.shutterSound)

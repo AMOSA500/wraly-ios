@@ -38,6 +38,14 @@ struct GuideOverlay: View {
                 .scaleEffect(x: coach.usingFrontCamera ? -1 : 1, y: 1)
                 .position(x: size.width / 2, y: size.height / 2)
                 LevelLine(attitude: coach.attitude, size: size)
+                if coach.state.mode == .object, let a = coach.attitude,
+                   let target = ObjectAngleAdvisor.targetLabel(for: coach.state.subject) {
+                    TiltReadout(pitch: a.pitchDegrees, target: target,
+                                good: ObjectAngleAdvisor.isOnTarget(pitch: a.pitchDegrees, kind: coach.state.subject))
+                        .offset(y: 24)
+                        .rotationEffect(.degrees(-a.orientation.degrees))
+                        .position(x: size.width / 2, y: size.height / 2)
+                }
             }
         }
         .allowsHitTesting(false)
@@ -159,6 +167,28 @@ private struct LevelLine: View {
                 .position(x: size.width / 2, y: size.height / 2)
                 .animation(.easeOut(duration: 0.15), value: a.rollDegrees)
         }
+    }
+}
+
+/// The lens angle now and the angle to aim for, under the level line, e.g. "↓38° · aim 45°".
+private struct TiltReadout: View {
+    let pitch: Double
+    let target: String
+    let good: Bool
+
+    var body: some View {
+        let down = Int((-pitch).rounded())
+        HStack(spacing: 4) {
+            Image(systemName: good ? "checkmark" : (pitch < 0 ? "arrow.down" : "arrow.up"))
+            Text("\(abs(down))°").monospacedDigit()
+            Text("· aim \(target)").foregroundStyle(.white.opacity(0.7))
+        }
+        .font(.system(size: 11, weight: .bold, design: .rounded))
+        .foregroundStyle(good ? Color.green : .white)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(.black.opacity(0.45), in: Capsule())
+        .animation(.easeOut(duration: 0.15), value: down)
+        .accessibilityLabel("Camera angle \(abs(down)) degrees \(pitch < 0 ? "down" : "up"), aim for \(target)")
     }
 }
 

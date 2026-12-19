@@ -41,7 +41,12 @@ final class CoachController {
     var targetShot: ShotType? {
         didSet { let t = targetShot; analysisQueue { $0.engine.targetShot = t; $0.engine.reset() } }
     }
-    var autoCapture = true
+    /// Off by default: the photographer presses the shutter. Wraly only guides.
+    var autoCapture: Bool = UserDefaults.standard.bool(forKey: "autoCapture") {
+        didSet { UserDefaults.standard.set(autoCapture, forKey: "autoCapture") }
+    }
+    /// The phone is held sideways: the screen shows only the viewfinder and the shutter.
+    var isSideways: Bool { (attitude?.orientation ?? camera.orientation).isLandscape }
     /// What's being shot. Selfie runs on the front camera; every other mode on the back.
     var mode: CaptureMode = .auto {
         didSet {
@@ -161,6 +166,8 @@ final class CoachController {
     /// doesn't keep shooting the same picture.
     @ObservationIgnored private var lastShotLook: ShotLook?
     @ObservationIgnored private var notReadySince: Date?
+    /// What Auto last said it recognised, so it says it once per new subject.
+    @ObservationIgnored private var announcedSubject: SubjectKind?
 
     struct ShotLook {
         var subject: SubjectKind
@@ -263,6 +270,9 @@ final class CoachController {
         attitude = out.snapshot.attitude
         camera = info
         exposureReadout = readout
+        // Sideways the buttons and cards are hidden, so every instruction is spoken too.
+        voice.speakPhotographerCues = mode == .selfie || isSideways
+        announceSubject(coach)
         voice.announce(coach.primary)
         if !usingFrontCamera { autoSwitchLens(coach.plan.suggestedZoom) }
 
@@ -291,6 +301,17 @@ final class CoachController {
            Date().timeIntervalSince(lastCaptureAt) > 3, fresh {
             beginAutoCapture()
         }
+    }
+
+    /// In Auto, say what Wraly recognised and that the settings now match it —
+    /// useful when the phone is sideways and the recipe card is hidden.
+    private func announceSubject(_ coach: CoachState) {
+        guard mode == .auto else { announcedSubject = nil; return }
+        guard coach.subject != announcedSubject else { return }
+        let first = announcedSubject == nil
+        announcedSubject = coach.subject
+        if first && coach.subject == .person { return }   // the usual case: don't chatter on launch
+        voice.say("\(coach.subject.title). Settings set.")
     }
 
     // MARK: Capture

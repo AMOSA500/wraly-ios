@@ -68,6 +68,7 @@ public final class GuidanceEngine {
     private let scenery = SceneryAdvisor()
     private let landscape = LandscapeAdvisor()
     private let object = ObjectAdvisor()
+    private let objectAngle = ObjectAngleAdvisor()
     private var kind: SubjectKind = .person
     private var pendingKind: SubjectKind?
     private var pendingKindFrames = 0
@@ -127,6 +128,7 @@ public final class GuidanceEngine {
             issues += angle.evaluate(s, metrics: nil, target: shot)
                 .filter { $0.id != "angle.level" && $0.id != "angle.pitch" }  // views have their own, stricter rules
             if mode == .object {
+                issues += objectAngle.evaluate(s, kind: subject)
                 issues += object.evaluate(s, kind: subject)
             } else {
                 issues += scenery.evaluate(s, strictVerticals: mode == .scenery)

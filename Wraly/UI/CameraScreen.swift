@@ -19,6 +19,9 @@ struct CameraScreen: View {
     @State private var showPoses = false
     @State private var flash = false
 
+    /// Held sideways, only the viewfinder (with its guidance) and the shutter stay on screen.
+    private var sideways: Bool { coach.isSideways }
+
     var body: some View {
         ZStack {
             AmbientBackground(palette: Palette.for(coach.state)).ignoresSafeArea()
@@ -26,15 +29,18 @@ struct CameraScreen: View {
                 TopBar(showSettings: $showSettings, showDetails: $showDetails)
                     .padding(.horizontal, 14)
                     .padding(.top, 2)
+                    .hiddenWhen(sideways)
                 viewfinder
                     .padding(.horizontal, 8)
                     .padding(.top, 8)
                 Spacer(minLength: 0)
                 ModeDial()
                     .frame(height: 58)
-                BottomBar()
+                    .hiddenWhen(sideways)
+                BottomBar(sideways: sideways)
                     .padding(.bottom, 8)
             }
+            .animation(.easeInOut(duration: 0.25), value: sideways)
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showDetails) { DetailsSheet().presentationDetents([.medium, .large]) }
@@ -52,8 +58,8 @@ struct CameraScreen: View {
         ZStack {
             CameraPreview(session: coach.cameraService.session, generation: coach.cameraGeneration)
             GuideOverlay()
-            SceneTags()
-            ScanSweep(trigger: coach.state.plan.recipe)
+            SceneTags().hiddenWhen(sideways)
+            ScanSweep(trigger: coach.state.plan.recipe).hiddenWhen(sideways)
             CoachBubble(onWiped: { coach.lensWiped() }, onTap: { showDetails = true })
             if coach.isSwitchingCamera {
                 Rectangle().fill(.ultraThinMaterial).transition(.opacity)
@@ -66,8 +72,9 @@ struct CameraScreen: View {
                                holding: coach.countdown != nil))
         .overlay(alignment: .topLeading) {
             PoseCard(showPicker: $showPoses).padding(12).frame(maxWidth: 300, alignment: .leading)
+                .hiddenWhen(sideways)
         }
-        .overlay(alignment: .bottom) { ZoomStops().padding(.bottom, 14) }
+        .overlay(alignment: .bottom) { ZoomStops().padding(.bottom, 14).hiddenWhen(sideways) }
         .rotation3DEffect(.degrees(coach.usingFrontCamera ? 180 : 0), axis: (x: 0, y: 1, z: 0))
         // Undo the mirror of the 3D flip so the picture itself isn't reversed.
         .scaleEffect(x: coach.usingFrontCamera ? -1 : 1, y: 1)
@@ -77,16 +84,28 @@ struct CameraScreen: View {
         // Swipe sideways to turn the mode dial; double-tap to flip the camera.
         .gesture(
             DragGesture(minimumDistance: 30).onEnded { v in
-                guard abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
+                // Sideways the dial is hidden, so a stray swipe mustn't change the mode unseen.
+                guard !sideways, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
                 withAnimation(.snappy) { coach.shiftMode(v.translation.width < 0 ? 1 : -1) }
             }
         )
-        .onTapGesture(count: 2) { coach.flipCamera() }
+        .onTapGesture(count: 2) { if !sideways { coach.flipCamera() } }
         .onChange(of: coach.shutterCount) {
             flash = true
             withAnimation(.easeOut(duration: 0.3)) { flash = false }
         }
         .accessibilityAction(named: "Flip camera") { coach.flipCamera() }
+    }
+}
+
+// MARK: - Hiding controls when sideways
+
+extension View {
+    /// Fades the view out and makes it untouchable, keeping its space so nothing else moves.
+    func hiddenWhen(_ hidden: Bool) -> some View {
+        opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
     }
 }
 
@@ -472,6 +491,8 @@ private struct ModeDial: View {
 private struct BottomBar: View {
     @Environment(CoachController.self) private var coach
     @Environment(\.openURL) private var openURL
+    /// Sideways: only the shutter shows.
+    var sideways = false
 
     var body: some View {
         HStack {
@@ -494,6 +515,7 @@ private struct BottomBar: View {
             .disabled(coach.lastPhoto == nil)
             .accessibilityLabel("Last photo")
             .accessibilityHint("Opens the Photos app")
+            .hiddenWhen(sideways)
 
             Spacer()
 
@@ -515,6 +537,7 @@ private struct BottomBar: View {
             .scaleEffect(1.3)
             .frame(width: 54, height: 54)
             .disabled(coach.isSwitchingCamera)
+            .hiddenWhen(sideways)
         }
         .padding(.horizontal, 28)
     }
