@@ -19,6 +19,15 @@ final class CameraService: NSObject, @unchecked Sendable {
     let videoQueue = DispatchQueue(label: "wraly.camera.video", qos: .userInitiated)
     private let videoOutput = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
+    private let movieOutput = AVCaptureMovieFileOutput()
+    private var audioInput: AVCaptureDeviceInput?
+    private var recorder: VideoRecordingProcessor?
+    /// Video mode: 16:9 frames, a movie output instead of the photo output. Written on `sessionQueue`.
+    private(set) var isVideoMode = false
+    /// While recording, the frame orientation is held so the clip doesn't turn mid-way.
+    private let recordingLock = NSLock()
+    private var _recording = false
+    var isRecording: Bool { recordingLock.withLock { _recording } }
     private var processors: [Int64: PhotoCaptureProcessor] = [:]
     private let processorsLock = NSLock()
 
@@ -112,8 +121,8 @@ final class CameraService: NSObject, @unchecked Sendable {
     /// Rotation and mirroring for the current camera. Analysis frames are never mirrored
     /// (so geometry stays true); selfie photos are, if you like them that way.
     private func applyConnections() {
-        let angle = Self.rotationAngle(orientation, position: position)
-        for output in [videoOutput, photoOutput] as [AVCaptureOutput] {
+        let angle = rotationAngle(orientation)
+        for output in [videoOutput, photoOutput, movieOutput] as [AVCaptureOutput] {
             if let c = output.connection(with: .video), c.isVideoRotationAngleSupported(angle) {
                 c.videoRotationAngle = angle
             }
@@ -126,11 +135,19 @@ final class CameraService: NSObject, @unchecked Sendable {
             c.automaticallyAdjustsVideoMirroring = false
             c.isVideoMirrored = position == .front && mirrorSelfies
         }
+        if let c = movieOutput.connection(with: .video) {
+            if c.isVideoMirroringSupported {
+                c.automaticallyAdjustsVideoMirroring = false
+                c.isVideoMirrored = position == .front && mirrorSelfies
+            }
+            // Smooth handheld footage (the analysis frames stay unstabilised).
+            if c.isVideoStabilizationSupported { c.preferredVideoStabilizationMode = .auto }
+        }
     }
 
     private func prepareDevice() throws {
         guard let device else { throw CameraError.noCamera }
-        if let maxDims = device.activeFormat.supportedMaxPhotoDimensions.last {
+        if !isVideoMode, let maxDims = device.activeFormat.supportedMaxPhotoDimensions.last {
             photoOutput.maxPhotoDimensions = maxDims
         }
         try device.lockForConfiguration()
@@ -157,9 +174,32 @@ final class CameraService: NSObject, @unchecked Sendable {
     /// Rotate analysis frames and photos so they come out upright for the way the phone is held.
     /// Call on `videoQueue`.
     func setOrientation(_ o: FrameOrientation) {
-        guard o != orientation else { return }
+        guard o != orientation, !isRecording else { return }
         orientation = o
         sessionQueue.async { self.applyConnections() }
+    }
+
+    /// Upright portrait angle per camera, as Apple's RotationCoordinator reports it for the
+    /// preview. 90 on most cameras; sensors mounted differently (the iPhone 17/18 front camera)
+    /// report another value. Touched on `sessionQueue`.
+    private var portraitAngles: [String: CGFloat] = [:]
+
+    /// Record the camera's true portrait angle and re-rotate photos and analysis frames to match.
+    func setPortraitAngle(_ angle: CGFloat, for device: AVCaptureDevice) {
+        let id = device.uniqueID
+        sessionQueue.async { [self] in
+            guard portraitAngles[id] != angle else { return }
+            portraitAngles[id] = angle
+            if self.device?.uniqueID == id { applyConnections() }
+        }
+    }
+
+    /// The angle for the live camera held this way: the textbook angle, corrected by how far
+    /// this camera's sensor sits from the usual mounting.
+    private func rotationAngle(_ o: FrameOrientation) -> CGFloat {
+        let offset = device.flatMap { portraitAngles[$0.uniqueID] }.map { $0 - 90 } ?? 0
+        let a = (Self.rotationAngle(o, position: position) + offset).truncatingRemainder(dividingBy: 360)
+        return a < 0 ? a + 360 : a
     }
 
     /// The back sensor's natural orientation is landscape with the phone's top on the left.
@@ -257,7 +297,9 @@ final class CameraService: NSObject, @unchecked Sendable {
             }
             // Cap the shutter: auto-exposure raises ISO instead of going slower.
             let fmt = device.activeFormat
-            let wanted = CMTime(seconds: plan.maxExposureSeconds, preferredTimescale: 1_000_000)
+            // Video: an exposure longer than one frame would drop the frame rate, so cap at 1/30 s.
+            let maxSeconds = isVideoMode ? min(plan.maxExposureSeconds, 1.0 / 30) : plan.maxExposureSeconds
+            let wanted = CMTime(seconds: maxSeconds, preferredTimescale: 1_000_000)
             device.activeMaxExposureDuration = CMTimeClampToRange(wanted, range: CMTimeRange(start: fmt.minExposureDuration, end: fmt.maxExposureDuration))
 
             let bias = Float(plan.exposureBias).clamped(device.minExposureTargetBias, device.maxExposureTargetBias)
@@ -296,6 +338,62 @@ final class CameraService: NSObject, @unchecked Sendable {
     static func devicePoint(_ p: Point2, _ o: FrameOrientation) -> CGPoint {
         let s = o.toSensor(p)
         return CGPoint(x: s.x, y: s.y)
+    }
+
+    // MARK: Video
+
+    /// Switch between photo (4:3, photo output) and video (16:9 4K or 1080p, movie output + microphone).
+    func setVideoMode(_ on: Bool, withAudio: Bool, completion: @escaping @Sendable (Bool) -> Void) {
+        sessionQueue.async { [self] in
+            guard on != isVideoMode, !isRecording else { completion(on == isVideoMode); return }
+            session.beginConfiguration()
+            if on {
+                session.removeOutput(photoOutput)
+                let preset: AVCaptureSession.Preset = session.canSetSessionPreset(.hd4K3840x2160) ? .hd4K3840x2160 : .hd1920x1080
+                session.sessionPreset = preset
+                if session.canAddOutput(movieOutput) { session.addOutput(movieOutput) }
+                if withAudio, audioInput == nil, let mic = AVCaptureDevice.default(for: .audio),
+                   let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
+                    session.addInput(input)
+                    audioInput = input
+                }
+            } else {
+                session.removeOutput(movieOutput)
+                if let a = audioInput { session.removeInput(a); audioInput = nil }
+                session.sessionPreset = .photo
+                if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
+                photoOutput.maxPhotoQualityPrioritization = .quality
+            }
+            isVideoMode = on
+            applyConnections()
+            try? prepareDevice()
+            session.commitConfiguration()
+            lastApplied = nil
+            completion(session.outputs.contains(on ? movieOutput as AVCaptureOutput : photoOutput))
+        }
+    }
+
+    /// Start a clip. `completion` gets the saved clip (or an error) when it stops.
+    func startRecording(completion: @escaping (Result<CapturedPhoto, Error>) -> Void) {
+        sessionQueue.async { [self] in
+            guard isVideoMode, !movieOutput.isRecording else { return }
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("wraly-\(UUID().uuidString)").appendingPathExtension("mov")
+            let processor = VideoRecordingProcessor { [weak self] result in
+                self?.recordingLock.withLock { self?._recording = false }
+                self?.sessionQueue.async { self?.recorder = nil }
+                completion(result)
+            }
+            recorder = processor
+            recordingLock.withLock { _recording = true }
+            movieOutput.startRecording(to: url, recordingDelegate: processor)
+        }
+    }
+
+    func stopRecording() {
+        sessionQueue.async { [self] in
+            if movieOutput.isRecording { movieOutput.stopRecording() }
+        }
     }
 
     // MARK: Capture

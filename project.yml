@@ -35,6 +35,7 @@ targets:
         NSCameraUsageDescription: Wraly uses the camera to see your subject and coach you to a professional portrait.
         NSPhotoLibraryAddUsageDescription: Wraly saves the portraits you take to your photo library.
         NSLocationWhenInUseUsageDescription: Wraly uses your location and compass to work out where the sun is, so it can tell you how to position your subject in the light. Your location never leaves the phone.
+        NSMicrophoneUsageDescription: Wraly records sound with your videos.
         NSMotionUsageDescription: Wraly uses motion sensors to keep your phone level and at the right angle.
     settings:
       base:

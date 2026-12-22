@@ -45,6 +45,70 @@ final class CoachController {
     var autoCapture: Bool = UserDefaults.standard.bool(forKey: "autoCapture") {
         didSet { UserDefaults.standard.set(autoCapture, forKey: "autoCapture") }
     }
+    /// Video instead of photos: the shutter starts and stops a clip; coaching carries on.
+    private(set) var videoMode = false
+    /// A clip is being recorded (since `recordingStartedAt`).
+    private(set) var isRecording = false
+    private(set) var recordingStartedAt: Date?
+
+    func toggleVideoMode() {
+        guard started, !isRecording, !isSwitchingCamera else { return }
+        let on = !videoMode
+        isSwitchingCamera = true
+        Task { @MainActor in
+            // The microphone is asked for the first time video is chosen; without it clips are silent.
+            var audio = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            if on, AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                audio = await AVCaptureDevice.requestAccess(for: .audio)
+            }
+            cameraService.setVideoMode(on, withAudio: audio) { ok in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if ok { self.videoMode = on } else { self.errorMessage = on ? "Video isn't available on this camera." : "Couldn't switch back to photos." }
+                    self.cameraGeneration += 1
+                    self.analysisQueue { $0.analyzer.resetLensEstimate(); $0.engine.reset() }
+                    try? await Task.sleep(for: .milliseconds(250))
+                    self.isSwitchingCamera = false
+                }
+            }
+        }
+    }
+
+    /// The shutter button: a photo, or start/stop a clip in video mode.
+    func shutterPressed() {
+        guard videoMode else { capture(); return }
+        isRecording ? stopRecording() : startRecording()
+    }
+
+    private func startRecording() {
+        guard !isSwitchingCamera else { return }
+        isRecording = true
+        recordingStartedAt = Date()
+        shutterCount += 1
+        cameraService.startRecording { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isRecording = false
+                self.recordingStartedAt = nil
+                switch result {
+                case .success(let clip):
+                    withAnimation(.spring(duration: 0.35)) {
+                        self.lastPhoto = clip
+                        self.photoCount += 1
+                    }
+                    self.voice.say("Saved")
+                case .failure(let error):
+                    self.errorMessage = "Couldn't save the video: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func stopRecording() {
+        guard isRecording else { return }
+        cameraService.stopRecording()
+    }
+
     /// The phone is held sideways: the screen shows only the viewfinder and the shutter.
     var isSideways: Bool { (attitude?.orientation ?? camera.orientation).isLandscape }
     /// What's being shot. Selfie runs on the front camera; every other mode on the back.
@@ -65,11 +129,13 @@ final class CoachController {
 
     /// Front ↔ back, like the Camera app's flip button.
     func flipCamera() {
+        guard !isRecording else { return }
         mode = mode.usesFrontCamera ? lastBackMode : .selfie
     }
 
     /// Next or previous mode (swipe on the viewfinder).
     func shiftMode(_ step: Int) {
+        guard !isRecording else { return }
         let all = CaptureMode.allCases
         guard let i = all.firstIndex(of: mode) else { return }
         mode = all[min(max(i + step, 0), all.count - 1)]
@@ -127,7 +193,13 @@ final class CoachController {
         }
     }
     var recommendedPoses: [PoseRecipe] { PoseLibrary.recommended(for: state.shot) }
-    var voiceEnabled = true { didSet { voice.enabled = voiceEnabled } }
+    /// Off by default; the choice is remembered.
+    var voiceEnabled: Bool = UserDefaults.standard.bool(forKey: "voiceEnabled") {
+        didSet {
+            voice.enabled = voiceEnabled
+            UserDefaults.standard.set(voiceEnabled, forKey: "voiceEnabled")
+        }
+    }
     /// nil = the iPhone's Spoken Content voice.
     var voiceIdentifier: String? = UserDefaults.standard.string(forKey: "voiceIdentifier") {
         didSet {
@@ -224,6 +296,7 @@ final class CoachController {
         cameraService.mirrorSelfies = mirrorSelfies
         cameraService.shutterSound = shutterSound
         sensors.start()
+        voice.enabled = voiceEnabled
         voice.voiceIdentifier = voiceIdentifier
         voice.rate = voiceRate
         let initialPose = poseRecipe
@@ -297,7 +370,7 @@ final class CoachController {
             notReadySince = Date()
         }
 
-        if autoCapture, coach.readyToCapture, !isCapturing, !isSwitchingCamera, countdown == nil,
+        if autoCapture, !videoMode, coach.readyToCapture, !isCapturing, !isSwitchingCamera, countdown == nil,
            Date().timeIntervalSince(lastCaptureAt) > 3, fresh {
             beginAutoCapture()
         }
@@ -332,7 +405,7 @@ final class CoachController {
     }
 
     func capture() {
-        guard !isCapturing, !isSwitchingCamera else { return }
+        guard !isCapturing, !isSwitchingCamera, !videoMode else { return }
         isCapturing = true
         shutterCount += 1
         lastCaptureAt = Date()
@@ -341,7 +414,9 @@ final class CoachController {
         let roll = attitude?.rollDegrees ?? 0
         // Selfie tilts are usually on purpose, so leave those alone.
         let straighten = autoStraighten && !usingFrontCamera && abs(roll) >= 0.4 && abs(roll) <= 8 ? roll : nil
-        cameraService.capture(plan: plan, count: plan.burstCount, straighten: straighten) { [weak self] result in
+        // Only the first frame of a burst can flash, so a flash shot is a single frame.
+        let count = plan.flash == .fill ? 1 : plan.burstCount
+        cameraService.capture(plan: plan, count: count, straighten: straighten) { [weak self] result in
             Task { @MainActor in
                 guard let self else { return }
                 self.isCapturing = false

@@ -251,7 +251,14 @@ public struct CapturePlanner: Sendable {
             p.meteringPoint = Point2(face.box.midX, face.box.minY + face.box.height * 0.55)
         }
         p.notes.append("Face-priority focus and exposure")
-        // Always a short burst: keep the frame with open eyes and no shake.
+        // In the dark the screen lights the face (Retina Flash): one frame, as only the first can flash.
+        if ev < 3 {
+            p.flash = .fill
+            p.burstCount = 1
+            p.notes.append("Dark: the screen flashes to light your face")
+            return p
+        }
+        // Otherwise a short burst: keep the frame with open eyes and no shake.
         p.burstCount = 3
         p.notes.append("3 frames, keeping the one with your eyes open")
         p.flash = .off

@@ -46,3 +46,25 @@ final class ObjectAngleTests: XCTestCase {
         XCTAssertTrue(a.evaluate(frame(pitch: -20), kind: .product).isEmpty, "well placed, good angle")
     }
 }
+
+final class LowLightTests: XCTestCase {
+    private func dark(_ ev: Double) -> FrameSnapshot {
+        FrameSnapshot(timestamp: 0, personCount: 0,
+                      light: LightReading(ev100: ev, iso: 3200, exposureSeconds: 1.0 / 30, aperture: 1.9, meanLuma: 0.2,
+                                          clippedHighlights: 0, crushedShadows: 0.3),
+                      attitude: DeviceAttitude(pitchDegrees: -20, rollDegrees: 0), camera: Fixture.camera)
+    }
+
+    func testDarkSelfieUsesTheScreenFlashInOneFrame() {
+        let p = CapturePlanner().selfiePlan(for: dark(1.5))
+        XCTAssertEqual(p.flash, .fill)
+        XCTAssertEqual(p.burstCount, 1)
+        XCTAssertEqual(CapturePlanner().selfiePlan(for: dark(8)).flash, .off)
+    }
+
+    func testDimObjectsSayHoldStill() {
+        let tips = ObjectAdvisor().evaluate(dark(1), kind: .product)
+        XCTAssertEqual(tips.first { $0.id == "obj.dark" }?.severity, .fix)
+        XCTAssertNil(ObjectAdvisor().evaluate(dark(1), kind: .pet).first { $0.id == "obj.dark" })
+    }
+}

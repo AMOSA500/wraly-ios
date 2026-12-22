@@ -100,6 +100,12 @@ public struct ObjectAdvisor: Sendable {
     public func evaluate(_ s: FrameSnapshot, kind: SubjectKind) -> [Guidance] {
         var out: [Guidance] = []
         let clutter = s.background?.clutter ?? 0
+        if let ev = s.light?.ev100, ev < 5, kind != .pet, kind != .motion {
+            out.append(Guidance("obj.dark", .light, ev < 2 ? .fix : .tip, .photographer,
+                                ev < 2 ? "Very dark — brace the phone and hold still" : "Low light — hold the phone steady",
+                                reason: "Wraly lets the shutter stay open longer and takes several frames, keeping the sharpest. Rest your elbows on a table or the phone on something solid; a lamp moved closer helps most.",
+                                cue: .wait))
+        }
         switch kind {
         case .food:
             out.append(Guidance("obj.food", .cameraAngle, .tip, .photographer,

@@ -21,6 +21,8 @@ struct CameraScreen: View {
 
     /// Held sideways, only the viewfinder (with its guidance) and the shutter stay on screen.
     private var sideways: Bool { coach.isSideways }
+    /// While a clip records, only the stop button and the timer stay.
+    private var recording: Bool { coach.isRecording }
 
     var body: some View {
         ZStack {
@@ -29,18 +31,19 @@ struct CameraScreen: View {
                 TopBar(showSettings: $showSettings, showDetails: $showDetails)
                     .padding(.horizontal, 14)
                     .padding(.top, 2)
-                    .hiddenWhen(sideways)
+                    .hiddenWhen(sideways || recording)
                 viewfinder
                     .padding(.horizontal, 8)
                     .padding(.top, 8)
                 Spacer(minLength: 0)
                 ModeDial()
                     .frame(height: 58)
-                    .hiddenWhen(sideways)
-                BottomBar(sideways: sideways)
+                    .hiddenWhen(sideways || recording)
+                BottomBar(sideways: sideways || recording)
                     .padding(.bottom, 8)
             }
             .animation(.easeInOut(duration: 0.25), value: sideways)
+            .animation(.easeInOut(duration: 0.25), value: recording)
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showDetails) { DetailsSheet().presentationDetents([.medium, .large]) }
@@ -56,25 +59,29 @@ struct CameraScreen: View {
 
     private var viewfinder: some View {
         ZStack {
-            CameraPreview(session: coach.cameraService.session, generation: coach.cameraGeneration)
+            CameraPreview(session: coach.cameraService.session, generation: coach.cameraGeneration,
+                          onPreviewAngle: { device, angle in coach.cameraService.setPortraitAngle(angle, for: device) })
             GuideOverlay()
             SceneTags().hiddenWhen(sideways)
             ScanSweep(trigger: coach.state.plan.recipe).hiddenWhen(sideways)
             CoachBubble(onWiped: { coach.lensWiped() }, onTap: { showDetails = true })
+            if let start = coach.recordingStartedAt { RecordingTimer(start: start) }
             if coach.isSwitchingCamera {
                 Rectangle().fill(.ultraThinMaterial).transition(.opacity)
             }
             Color.black.opacity(flash ? 0.8 : 0).allowsHitTesting(false)
         }
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        // Video is 16:9, photos 4:3: the viewfinder matches so the guides line up.
+        .aspectRatio(coach.videoMode ? 9.0 / 16.0 : 3.0 / 4.0, contentMode: .fit)
+        .animation(.snappy, value: coach.videoMode)
         .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
         .overlay(ReadinessEdge(readiness: coach.state.readiness, ready: coach.state.readyToCapture,
                                holding: coach.countdown != nil))
         .overlay(alignment: .topLeading) {
             PoseCard(showPicker: $showPoses).padding(12).frame(maxWidth: 300, alignment: .leading)
-                .hiddenWhen(sideways)
+                .hiddenWhen(sideways || recording)
         }
-        .overlay(alignment: .bottom) { ZoomStops().padding(.bottom, 14).hiddenWhen(sideways) }
+        .overlay(alignment: .bottom) { ZoomStops().padding(.bottom, 14).hiddenWhen(sideways || recording) }
         .rotation3DEffect(.degrees(coach.usingFrontCamera ? 180 : 0), axis: (x: 0, y: 1, z: 0))
         // Undo the mirror of the 3D flip so the picture itself isn't reversed.
         .scaleEffect(x: coach.usingFrontCamera ? -1 : 1, y: 1)
@@ -85,11 +92,11 @@ struct CameraScreen: View {
         .gesture(
             DragGesture(minimumDistance: 30).onEnded { v in
                 // Sideways the dial is hidden, so a stray swipe mustn't change the mode unseen.
-                guard !sideways, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
+                guard !sideways, !recording, abs(v.translation.width) > abs(v.translation.height) * 1.5 else { return }
                 withAnimation(.snappy) { coach.shiftMode(v.translation.width < 0 ? 1 : -1) }
             }
         )
-        .onTapGesture(count: 2) { if !sideways { coach.flipCamera() } }
+        .onTapGesture(count: 2) { if !sideways && !recording { coach.flipCamera() } }
         .onChange(of: coach.shutterCount) {
             flash = true
             withAnimation(.easeOut(duration: 0.3)) { flash = false }
@@ -179,6 +186,10 @@ private struct TopBar: View {
                 coach.voiceEnabled.toggle()
             }
             RecipeCard().onTapGesture { showDetails = true }
+            GlassButton(symbol: coach.videoMode ? "camera.fill" : "video.fill",
+                        label: coach.videoMode ? "Switch to photos" : "Switch to video") {
+                coach.toggleVideoMode()
+            }
             GlassButton(symbol: "slider.horizontal.3", label: "Settings") { showSettings = true }
         }
     }
@@ -519,13 +530,19 @@ private struct BottomBar: View {
 
             Spacer()
 
-            Button { coach.capture() } label: {
-                IrisShutter(opening: coach.isCapturing ? 0.05 : coach.state.readiness,
-                            ready: coach.state.readyToCapture)
-                    .frame(width: 84, height: 84)
+            Button { coach.shutterPressed() } label: {
+                if coach.videoMode {
+                    RecordButton(recording: coach.isRecording, ready: coach.state.readyToCapture)
+                        .frame(width: 84, height: 84)
+                } else {
+                    IrisShutter(opening: coach.isCapturing ? 0.05 : coach.state.readiness,
+                                ready: coach.state.readyToCapture)
+                        .frame(width: 84, height: 84)
+                }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Take photo")
+            .disabled(coach.isSwitchingCamera)
+            .accessibilityLabel(coach.videoMode ? (coach.isRecording ? "Stop recording" : "Record video") : "Take photo")
             .accessibilityValue("\(Int(coach.state.readiness * 100)) percent ready")
 
             Spacer()
@@ -540,6 +557,50 @@ private struct BottomBar: View {
             .hiddenWhen(sideways)
         }
         .padding(.horizontal, 28)
+    }
+}
+
+/// Video: a red dot that turns into a stop square while recording.
+private struct RecordButton: View {
+    var recording: Bool
+    var ready: Bool
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(ready && !recording ? Color.green : .white.opacity(0.9), lineWidth: 3)
+                .shadow(color: ready && !recording ? .green.opacity(0.8) : .clear, radius: 8)
+            RoundedRectangle(cornerRadius: recording ? 8 : 40, style: .continuous)
+                .fill(Color.red)
+                .padding(recording ? 26 : 8)
+        }
+        .animation(.spring(duration: 0.3, bounce: 0.2), value: recording)
+        .animation(.snappy, value: ready)
+    }
+}
+
+/// Recording time at the top of the frame, upright however the phone is held.
+private struct RecordingTimer: View {
+    @Environment(CoachController.self) private var coach
+    let start: Date
+
+    var body: some View {
+        GeometryReader { geo in
+            let map = FrameMapper(orientation: coach.camera.orientation, mirrored: false, size: geo.size)
+            TimelineView(.periodic(from: start, by: 1)) { context in
+                let t = Int(context.date.timeIntervalSince(start))
+                HStack(spacing: 6) {
+                    Circle().fill(.red).frame(width: 8, height: 8)
+                    Text(String(format: "%02d:%02d", t / 60, t % 60))
+                        .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
+                }
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(.black.opacity(0.55), in: Capsule())
+                .accessibilityLabel("Recording, \(t) seconds")
+            }
+            .rotationEffect(map.textRotation)
+            .position(map.point(Point2(0.5, 0.035)))
+        }
+        .allowsHitTesting(false)
     }
 }
 

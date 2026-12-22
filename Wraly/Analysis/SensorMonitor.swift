@@ -50,7 +50,9 @@ final class SensorMonitor: NSObject, CLLocationManagerDelegate, @unchecked Senda
                 var changed: FrameOrientation?
                 self.lock.withLock {
                     let prev = self._attitude
-                    let o = Self.orientation(rawRoll: rawRoll, flat: abs(g.z) > 0.85, current: prev?.orientation ?? .portrait)
+                    // Only truly flat (within ~15° of facing the floor or sky) hides which way up the phone is.
+                    // Selfies are often held tilted far back; the sideways tilt still reads fine there.
+                    let o = Self.orientation(rawRoll: rawRoll, flat: hypot(g.x, g.y) < 0.25, current: prev?.orientation ?? .portrait)
                     if o != prev?.orientation { changed = o }
                     let roll = rawRoll - o.degrees
                     // Light smoothing so the level indicator doesn't jitter (restart after a turn).

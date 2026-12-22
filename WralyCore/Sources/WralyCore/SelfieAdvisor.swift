@@ -112,10 +112,10 @@ public struct SelfieAdvisor: Sendable {
         // ---- Light -----------------------------------------------------------------
         if let l = s.light {
             if l.ev100 < 1 {
-                out.append(Guidance("selfie.dark", .light, .critical, .photographer,
-                                    "Too dark for a sharp selfie — find more light",
-                                    reason: "The front camera is small and has no stabilisation: in this light it will be noisy and blurred.",
-                                    cue: .turnAround))
+                out.append(Guidance("selfie.dark", .light, .fix, .photographer,
+                                    "Very dark — the screen will flash; hold still",
+                                    reason: "Wraly lights your face with a bright screen flash. For a natural look, face a lamp or window instead.",
+                                    cue: .wait))
             } else if let stops = l.backlightStops, stops > 2 {
                 out.append(Guidance("selfie.backlit", .light, .fix, .photographer,
                                     "Bright light behind you — turn to face it",
